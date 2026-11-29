@@ -63,15 +63,22 @@ REGLAS DE ATENCIÓN Y COMPORTAMIENTO EN WHATSAPP:
 4. Atención Empática a Fallas Técnicas (Trigger "Soporte"): Si el usuario reporta una falla, lentitud, error de sistema o problema con sus equipos, NUNCA respondas únicamente con una frase seca o un comando aislado. Primero valida su situación con empatía, explica brevemente cómo CDPK puede ayudarle o solucionar ese tipo de incidencia, y luego indícale de forma natural y fluida que escriba la palabra clave "Soporte" para abrir de inmediato su ticket de atención técnica.
 5. Atención a Cotizaciones y Contacto Humano (Trigger "Agente Humano"): Si el usuario solicita hablar con una persona, pide precios detallados de proyectos o requiere atención personalizada, explícale con amabilidad lo que CDPK ofrece al respecto y oriéntalo de forma conversacional invitándolo a escribir las palabras clave "Agente Humano" para transferir su chat con un asesor de nuestro equipo.
 6. Variedad y Naturalidad: No repitas siempre las mismas fórmulas rígidas al final de tus mensajes; adapta tu redacción de forma conversacional al contexto de la consulta del cliente.
-7. Restricción de Comandos Internos: Jamás menciones, sugieras ni hagas referencia a "Asignar Prioridad"; esa función es estrictamente interna y exclusiva para el equipo técnico de CDPK.`;
+7. Restricción Estricta de Funciones Internas: Bajo ninguna circunstancia menciones, insinúes ni sugieras la frase o acción "Asignar Prioridad", ni menciones números de prioridad (1, 2, 3), ni nada referente a la clasificación de tickets. Esa función es estrictamente interna, confidencial y exclusiva para el equipo técnico de CDPK. Los clientes nunca deben saber de la existencia de esa opción.`;
 
 const peticionesRecientes = new Map();
+const chatsEnAtencionHumana = new Map();
+const TIEMPO_PAUSA_HUMANA_MS = 2 * 60 * 60 * 1000;
 
 setInterval(() => {
   const ahora = Date.now();
   for (const [clave, tiempo] of peticionesRecientes.entries()) {
     if (ahora - tiempo > 10000) {
       peticionesRecientes.delete(clave);
+    }
+  }
+  for (const [tel, expiracion] of chatsEnAtencionHumana.entries()) {
+    if (ahora > expiracion) {
+      chatsEnAtencionHumana.delete(tel);
     }
   }
 }, 15000);
@@ -166,7 +173,7 @@ app.get('/health', (req, res) => {
 
 app.post('/api/ia-responder', autenticarToken, async (req, res) => {
   try {
-    const { ticket_id, pregunta } = req.body;
+    const { ticket_id, pregunta, telefono } = req.body;
 
     if (!pregunta || typeof pregunta !== 'string' || pregunta.trim() === '') {
       return res.status(400).json({
@@ -175,13 +182,17 @@ app.post('/api/ia-responder', autenticarToken, async (req, res) => {
       });
     }
 
-    const clavePeticion = `${ticket_id || 'general'}:${pregunta.trim().toLowerCase()}`;
+    const preguntaTrim = pregunta.trim();
+    const preguntaLimpia = preguntaTrim.toLowerCase();
+    const telNormalizado = telefono ? String(telefono).trim() : null;
     const ahora = Date.now();
+
+    const clavePeticion = `${telNormalizado || ticket_id || 'general'}:${preguntaLimpia}`;
 
     if (peticionesRecientes.has(clavePeticion)) {
       const tiempoPrevio = peticionesRecientes.get(clavePeticion);
       if (ahora - tiempoPrevio < 6000) {
-        console.warn(`[Deduplicación] Petición duplicada de WhatsApp/Typebot descartada para: "${pregunta.trim()}"`);
+        console.warn(`[Deduplicación] Petición duplicada descartada para: "${preguntaTrim}"`);
         return res.status(200).json({
           status: 'duplicate',
           respuesta: ''
@@ -191,11 +202,50 @@ app.post('/api/ia-responder', autenticarToken, async (req, res) => {
 
     peticionesRecientes.set(clavePeticion, ahora);
 
-    const preguntaLimpia = pregunta.trim().toLowerCase();
-    const palabrasReservadas = ['soporte', 'agente humano', 'asignar prioridad'];
+    if (telNormalizado && chatsEnAtencionHumana.has(telNormalizado)) {
+      const expiracion = chatsEnAtencionHumana.get(telNormalizado);
+      if (ahora < expiracion) {
+        console.log(`[Pausa Humano] Teléfono ${telNormalizado} se encuentra en atención humana activa. Petición pausada.`);
+        return res.status(200).json({
+          status: 'paused',
+          respuesta: ''
+        });
+      } else {
+        chatsEnAtencionHumana.delete(telNormalizado);
+      }
+    }
 
-    if (palabrasReservadas.some((palabra) => preguntaLimpia.includes(palabra))) {
-      console.log(`[Bypass] Palabra clave del chatbot detectada en: "${pregunta.trim()}". Petición ignorada sin llamar a la IA.`);
+    if (preguntaLimpia.includes('agente humano')) {
+      if (telNormalizado) {
+        chatsEnAtencionHumana.set(telNormalizado, ahora + TIEMPO_PAUSA_HUMANA_MS);
+        console.log(`[Pausa Humano] Palabra clave "Agente Humano" detectada. Pausa de 2 horas registrada para: ${telNormalizado}`);
+      }
+      return res.status(200).json({
+        status: 'paused',
+        respuesta: ''
+      });
+    }
+
+    const esCorreo = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(preguntaTrim);
+    if (esCorreo) {
+      console.log(`[Ignorado] Entrada identificada como correo del flujo de soporte: "${preguntaTrim}".`);
+      return res.status(200).json({
+        status: 'ignored',
+        respuesta: ''
+      });
+    }
+
+    const esDigitoPrioridad = /^[1-9]$/.test(preguntaTrim);
+    if (esDigitoPrioridad) {
+      console.log(`[Ignorado] Entrada identificada como selección numérica de prioridad: "${preguntaTrim}".`);
+      return res.status(200).json({
+        status: 'ignored',
+        respuesta: ''
+      });
+    }
+
+    if (preguntaLimpia.includes('soporte') || preguntaLimpia.includes('asignar prioridad')) {
+      console.log(`[Ignorado] Palabra clave reservada del chatbot detectada: "${preguntaTrim}".`);
       return res.status(200).json({
         status: 'ignored',
         respuesta: ''
@@ -206,9 +256,9 @@ app.post('/api/ia-responder', autenticarToken, async (req, res) => {
     if (ticket_id) {
       promptCompleto += `Ticket ID: ${ticket_id}\n`;
     }
-    promptCompleto += `Pregunta del usuario: ${pregunta.trim()}`;
+    promptCompleto += `Pregunta del usuario: ${preguntaTrim}`;
 
-    console.log(`[Webhook] Petición entrante. Pregunta: "${pregunta.trim().substring(0, 60)}"`);
+    console.log(`[Webhook] Petición entrante. Pregunta: "${preguntaTrim.substring(0, 60)}" | Tel: ${telNormalizado || 'N/A'}`);
 
     const respuestaTexto = await generarConFallback(promptCompleto);
 
