@@ -68,6 +68,7 @@ REGLAS DE ATENCIÓN Y COMPORTAMIENTO EN WHATSAPP:
 const peticionesRecientes = new Map();
 const chatsEnAtencionHumana = new Map();
 const TIEMPO_PAUSA_HUMANA_MS = 2 * 60 * 60 * 1000;
+const TIEMPO_PAUSA_SOPORTE_MS = 1 * 60 * 60 * 1000;
 
 setInterval(() => {
   const ahora = Date.now();
@@ -171,9 +172,39 @@ app.get('/health', (req, res) => {
   });
 });
 
+const pausarChatPorSoporte = (telefono, res) => {
+  const telNormalizado = telefono ? String(telefono).trim() : null;
+
+  if (!telNormalizado) {
+    return res.status(400).json({
+      status: 'error',
+      mensaje: 'El parámetro "telefono" es obligatorio.'
+    });
+  }
+
+  chatsEnAtencionHumana.set(telNormalizado, Date.now() + TIEMPO_PAUSA_SOPORTE_MS);
+  console.log(`[Pausa Soporte] Bot pausado por 1 hora tras AGENT_TRANSFER de soporte para: ${telNormalizado}`);
+
+  return res.status(200).json({
+    status: 'paused',
+    respuesta: ''
+  });
+};
+
+app.post('/api/pausar-soporte', autenticarToken, (req, res) => {
+  return pausarChatPorSoporte(req.body.telefono, res);
+});
+
 app.post('/api/ia-responder', autenticarToken, async (req, res) => {
   try {
-    const { ticket_id, pregunta, telefono } = req.body;
+    const { ticket_id, pregunta, telefono, accion } = req.body;
+
+    if (accion === 'pausar_soporte') {
+      return pausarChatPorSoporte(telefono, res);
+    }
+
+    const telNormalizado = telefono ? String(telefono).trim() : null;
+    const ahora = Date.now();
 
     if (!pregunta || typeof pregunta !== 'string' || pregunta.trim() === '') {
       return res.status(400).json({
@@ -184,8 +215,6 @@ app.post('/api/ia-responder', autenticarToken, async (req, res) => {
 
     const preguntaTrim = pregunta.trim();
     const preguntaLimpia = preguntaTrim.toLowerCase();
-    const telNormalizado = telefono ? String(telefono).trim() : null;
-    const ahora = Date.now();
 
     const clavePeticion = `${telNormalizado || ticket_id || 'general'}:${preguntaLimpia}`;
 
